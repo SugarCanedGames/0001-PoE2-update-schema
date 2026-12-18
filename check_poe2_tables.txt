@@ -47,7 +47,7 @@ def check_mods(row):
         if not is_text(key["Id"]):
             return f"StatsKey{i} has no stat id"
         lo, hi = row[f"Stat{i}Min"], row[f"Stat{i}Max"]
-        if not (in_range(lo, -10**9, 10**9) and in_range(hi, -10**9, 10**9)):
+        if not (in_range(lo, -(10**9), 10**9) and in_range(hi, -(10**9), 10**9)):
             return f"Stat{i} values {lo!r}..{hi!r}"
     return None
 
@@ -116,6 +116,10 @@ TABLES = [
 def main():
     label = sys.argv[1] if len(sys.argv) > 1 else "check"
     setup_config()
+    # The exporter CLI fills in defaults (such as an empty ggpk_path, which
+    # means: download from the patch server) with this call. Without it
+    # get_option("ggpk_path") exits with "not configured".
+    config.validate(config.validator)
     spec = load(version=config.get_option("version"))
     rr = RelationalReader(
         path_or_file_system=FileSystem(root_path=get_content_path(spec.sequel)),
@@ -166,9 +170,11 @@ def main():
         with7 = [m for m in mods if m["StatsKey7"] is not None]
         print(f"INFO [{label}] Mods with a 7th stat: {len(with7)}")
         for m in list(mods)[:3]:
-            print(f"INFO [{label}] Mod {m['Id']}: level {m['Level']}, "
-                  f"stat 1 {m['StatsKey1']['Id'] if m['StatsKey1'] else None} "
-                  f"{m['Stat1Min']}..{m['Stat1Max']}")
+            print(
+                f"INFO [{label}] Mod {m['Id']}: level {m['Level']}, "
+                f"stat 1 {m['StatsKey1']['Id'] if m['StatsKey1'] else None} "
+                f"{m['Stat1Min']}..{m['Stat1Max']}"
+            )
     except Exception as e:
         print(f"INFO [{label}] Mods samples not available: {type(e).__name__}: {e}")
 
