@@ -1,0 +1,239 @@
+# Tests the PoE2 1.0 fix for the wiki team's PyPoE exporter against the real
+# PoE2 game files. Nothing is posted to the wiki: every export only writes
+# files, which are uploaded as one zip you can download from the run page.
+#
+# What it does:
+# 1. Checks out PyPoE and downloads the PoE2 game data the same way
+#    main.yml does (from GGG's patch server, no game install needed).
+# 2. Reads the data tables the exporter uses with PyPoE as it is today,
+#    to show what's broken. Failures here are expected.
+# 3. Applies poe2-1.0.patch from this repository, plus the same four
+#    patches main.yml uses for gem pages.
+# 4. Reads the same tables again (these should all pass), then runs the
+#    exports the fix touches: the gem page, skills, mods, passives, areas,
+#    flasks and charms, and essences.
+#
+# Needs two files at the top of this repository, next to main.yml's repo:
+#   poe2-1.0.patch          the fix
+#   check_poe2_tables.py    the table check
+# Put this file at .github/workflows/poe2-fix-test.yml, then open the
+# Actions tab, pick "PoE2 1.0 fix test" and click "Run workflow".
+
+name: PoE2 1.0 fix test
+
+on:
+  workflow_dispatch:
+    inputs:
+      gem_name:
+        description: "Gem to export as a test page"
+        required: true
+        default: "Soul Extraction"
+      full_exports:
+        description: "Also export every skill, mod, passive and area (slower)"
+        type: boolean
+        default: true
+      pypoe_ref:
+        description: "Branch of Project-Path-of-Exile-Wiki/PyPoE to test against"
+        required: true
+        default: "dev"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GEM_NAME: ${{ inputs.gem_name }}
+      FULL: ${{ inputs.full_exports }}
+      RESULTS: ${{ github.workspace }}/results
+    steps:
+      - name: Check out this repository (for the patch and the check script)
+        uses: actions/checkout@v6
+        with:
+          path: tester
+
+      - name: Check out PyPoE
+        uses: actions/checkout@v6
+        with:
+          repository: Project-Path-of-Exile-Wiki/PyPoE
+          ref: ${{ inputs.pypoe_ref }}
+          path: pypoe
+
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install Poetry and PyPoE
+        working-directory: pypoe
+        run: |
+          pip install poetry
+          poetry config virtualenvs.in-project true --local
+          poetry install
+
+      - name: Configure the exporter for PoE2
+        working-directory: pypoe
+        run: |
+          mkdir -p "$RESULTS/logs" "$RESULTS/exports" "$GITHUB_WORKSPACE/export-tmp"
+          poetry run pypoe_exporter config set version POE2
+          poetry run pypoe_exporter config set out_dir "$RESULTS/exports"
+          poetry run pypoe_exporter config set temp_dir "$GITHUB_WORKSPACE/export-tmp"
+          poetry run pypoe_exporter setup perform
+
+      # Expected to fail on today's PyPoE. This shows what the fix changes.
+      - name: "Before the fix: read the 1.0 tables"
+        id: before
+        continue-on-error: true
+        working-directory: pypoe
+        run: |
+          set -o pipefail
+          poetry run python "$GITHUB_WORKSPACE/tester/check_poe2_tables.py" before 2>&1 \
+            | tee "$RESULTS/logs/tables-before-fix.log"
+
+      - name: Apply the 1.0 fix
+        working-directory: pypoe
+        run: |
+          if git apply --check "$GITHUB_WORKSPACE/tester/poe2-1.0.patch"; then
+            git apply "$GITHUB_WORKSPACE/tester/poe2-1.0.patch"
+            echo "PASS: the fix applied cleanly"
+            git diff --stat
+          else
+            echo "::error title=The fix did not apply::PyPoE has changed since the patch was made. Try the PyPoE branch set to 000adfb1070d6ba2aa2060bcd1602a92b322ca06."
+            exit 1
+          fi
+
+      # The same four patches main.yml applies, so the gem page export
+      # behaves the way it does there.
+      - name: Apply main.yml's gem page patches
+        working-directory: pypoe
+        run: |
+          python - <<'EOF'
+          import pathlib, re
+
+          p = pathlib.Path("PyPoE/poe/file/translations.py")
+          s = p.read_text(encoding="utf-8")
+          pattern = re.compile(
+              r"raise TypeError\(\s*"
+              r"f'Encountered unrecognized quantifier \"\{partial\}\" while '\s*"
+              r"\"reading translation file\. Add in PyPoE/poe/translations\.py\.\"\s*\)"
+          )
+          new = "warnings.warn(f'Skipping unrecognized quantifier \"{partial}\"', TranslationWarning)"
+          s, count = pattern.subn(lambda m: new, s, count=1)
+          if count:
+              p.write_text(s, encoding="utf-8")
+          print("Text rules:", "patched" if count else "nothing to patch")
+
+          p = pathlib.Path("PyPoE/cli/exporter/poe2wiki/parsers/item.py")
+          s = p.read_text(encoding="utf-8")
+          s, count = re.subn(
+              r'(# Skills are not supported 100% yet\n)[ \t]*"Active Skill Gem",\n', r"\1", s, count=1
+          )
+          print("Skill gems:", "patched" if count else "nothing to patch")
+          s, count = re.subn(
+              r"items = \[\s*base_item_type for base_item_type in items if not self\._in_skip_list\(base_item_type\)\s*\]",
+              "items = list(items)", s, count=1,
+          )
+          print("Skip list:", "patched" if count else "nothing to patch")
+          s, count = re.subn(r'if ge\["AdditionalStatSets"\] or additional:', "if False:", s, count=1)
+          print("Stat sets:", "patched" if count else "nothing to patch")
+          p.write_text(s, encoding="utf-8")
+          EOF
+
+      - name: "After the fix: read the 1.0 tables"
+        id: after
+        continue-on-error: true
+        working-directory: pypoe
+        run: |
+          set -o pipefail
+          poetry run python "$GITHUB_WORKSPACE/tester/check_poe2_tables.py" after 2>&1 \
+            | tee "$RESULTS/logs/tables-after-fix.log"
+
+      # Each export writes into its own folder. A run counts as FAIL if the
+      # exporter exits with an error or writes nothing, and as WARN if it
+      # finishes but printed a Python error for some rows.
+      - name: Run the exports (files only, nothing goes to the wiki)
+        id: exports
+        continue-on-error: true
+        working-directory: pypoe
+        run: |
+          : > "$RESULTS/exports-summary.txt"
+
+          run_export() {
+            local name="$1"; shift
+            local out="$RESULTS/exports/$name"
+            local log="$RESULTS/logs/export-$name.log"
+            mkdir -p "$out"
+            echo "::group::Export: $name"
+            set +e
+            poetry run pypoe_exporter poe2wiki "$@" --write --outdir "$out" > "$log" 2>&1
+            local code=$?
+            set -e
+            tail -n 40 "$log"
+            echo "::endgroup::"
+            local files tracebacks status
+            files=$(find "$out" -type f | wc -l)
+            tracebacks=$(grep -c "Traceback" "$log" || true)
+            if [ "$code" -ne 0 ] || [ "$files" -eq 0 ]; then
+              status=FAIL
+            elif [ "$tracebacks" -gt 0 ]; then
+              status=WARN
+            else
+              status=PASS
+            fi
+            echo "$status $name: exit code $code, $files files written, $tracebacks Python errors in the log" \
+              | tee -a "$RESULTS/exports-summary.txt"
+          }
+
+          run_export gem-page    items item name "$GEM_NAME"
+          run_export gem-skill   skill by_gem "$GEM_NAME"
+          run_export flasks      items item filter -ft-cid LifeFlask ManaFlask UtilityFlask
+          run_export essences    items item filter -ft-n "Essence"
+          if [ "$FULL" = "true" ]; then
+            run_export skills    skill by_name
+            run_export mods      mods rowid
+            run_export passives  passive passive rowid
+            run_export areas     area rowid
+          fi
+
+          ! grep -q "^FAIL" "$RESULTS/exports-summary.txt"
+
+      - name: Write the results summary
+        if: always()
+        run: |
+          {
+            echo "## PoE2 1.0 fix test"
+            echo
+            echo "Before the fix (failures expected): **${{ steps.before.outcome }}**"
+            echo
+            echo "After the fix: **${{ steps.after.outcome }}**"
+            echo
+            echo '```'
+            grep -h "^\(PASS\|FAIL\|RESULT\|INFO\)" "$RESULTS"/logs/tables-*.log 2>/dev/null || echo "No table check output."
+            echo '```'
+            echo
+            echo "### Exports (files only, nothing posted to the wiki)"
+            echo '```'
+            cat "$RESULTS/exports-summary.txt" 2>/dev/null || echo "The exports did not run."
+            echo '```'
+            echo
+            echo "Download **poe2-fix-test-results** from the Artifacts list for every log and exported page."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs and exported pages
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: poe2-fix-test-results
+          path: results
+          if-no-files-found: warn
+
+      - name: Pass or fail
+        if: always()
+        run: |
+          if [ "${{ steps.after.outcome }}" != "success" ] || [ "${{ steps.exports.outcome }}" != "success" ]; then
+            echo "::error title=The fix test failed::See the run summary for which tables or exports failed."
+            exit 1
+          fi
+          echo "PASS: every table read and every export finished."
