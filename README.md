@@ -57,5 +57,3 @@ I haven't checked that the poe2wiki templates accept passive stat6/stat7.
 Four carried-over aliases now point at columns that no longer exist (Flasks.BuffDefinitionsKey, Mods.Heist_StatsKey0/1, PassiveSkills.ReminderTextKeys). Nothing in poe2wiki reads them, so I left them alone.
 Spec validation (validate=True) fails on both the old and new spec over the AchievementItemRewards BaseItemTypesKey alias. That's older than this change, and the default load doesn't validate.
 FAO
-
-[Add the people to tag here, or delete this section.]
