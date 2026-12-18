@@ -1,4 +1,4 @@
-From b9e1468fb4ecbb80d1953937bda3563ef99581cf Mon Sep 17 00:00:00 2001
+From b5d78ba75e2b5d6708d9ea5c3fab743ee6413a5d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 18 Dec 2026 04:39:59 +0000
 Subject: [PATCH] [PoE2] Update schema and exporter for PoE2 1.0
@@ -23,16 +23,64 @@ GrantedEffects, Mods and PassiveSkills (values read shifted).
   its index. `skill by_gem` also matched only the internal GemEffects Id;
   it now also matches the GemEffects Name and the gem item's name, as its
   help text says.
+- Skill exporter: `export()` never passed the skill gem to `_skill()`, so
+  every skill hit `'NoneType' object is not subscriptable` at the level
+  requirement lookup. Pass it, and skip level/attribute requirements for
+  skills that have no gem (monster and item skills).
+- Monster-domain mod text: `_get_stats` indexed the result of
+  `format_string()` with [0], but it returns a TranslationStringFormatResult
+  now, which aborted `mods rowid` on the first monster mod. Use `.string`,
+  as the PoE1 wiki parser does.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ PyPoE/cli/exporter/poe2wiki/parser.py         |   14 +-
  PyPoE/cli/exporter/poe2wiki/parsers/item.py   |   10 +-
  .../cli/exporter/poe2wiki/parsers/passives.py |   12 +-
- PyPoE/cli/exporter/poe2wiki/parsers/skill.py  |   58 +-
+ PyPoE/cli/exporter/poe2wiki/parsers/skill.py  |   68 +-
  PyPoE/poe/file/specification/data/poe2.py     | 7150 ++++++++++++++---
  .../generation/virtual_fields.py              |   53 +
- 5 files changed, 6158 insertions(+), 1125 deletions(-)
+ 6 files changed, 6173 insertions(+), 1134 deletions(-)
 
+diff --git a/PyPoE/cli/exporter/poe2wiki/parser.py b/PyPoE/cli/exporter/poe2wiki/parser.py
+index 8a49ebf..a59b359 100644
+--- a/PyPoE/cli/exporter/poe2wiki/parser.py
++++ b/PyPoE/cli/exporter/poe2wiki/parser.py
+@@ -902,10 +902,10 @@ class BaseParser:
+ 
+                     r1 = tr.get_language(self.lang).format_string(default.values[i])
+                     r2 = tr2.get_language(self.lang).format_string(result.values[j])
+-                    if r1 and r2 and r1[0] != r2[0]:
+-                        temp_trans.append(self._format_detailed(r1[0], r2[0]))
+-                    elif r2 and r2[0]:
+-                        temp_trans.append(self._format_hidden(r2[0]))
++                    if r1 and r2 and r1.string != r2.string:
++                        temp_trans.append(self._format_detailed(r1.string, r2.string))
++                    elif r2 and r2.string:
++                        temp_trans.append(self._format_hidden(r2.string))
+                     temp_ids.append(tr.ids)
+ 
+                 is_missing = False
+@@ -918,8 +918,8 @@ class BaseParser:
+                     continue
+ 
+                 r1 = tr.get_language(self.lang).format_string(default.values[i])
+-                if r1 and r1[0]:
+-                    temp_trans.append(self._format_hidden(r1[0]))
++                if r1 and r1.string:
++                    temp_trans.append(self._format_hidden(r1.string))
+                     temp_ids.append(tr.ids)
+ 
+                 for tid in tr.ids:
+@@ -939,7 +939,7 @@ class BaseParser:
+                     temp_trans.insert(
+                         index,
+                         make_inter_wiki_links(
+-                            tr.get_language(self.lang).format_string(result.values[i])[0]
++                            tr.get_language(self.lang).format_string(result.values[i]).string
+                         ),
+                     )
+                 else:
 diff --git a/PyPoE/cli/exporter/poe2wiki/parsers/item.py b/PyPoE/cli/exporter/poe2wiki/parsers/item.py
 index 2606494..bb9f2e6 100644
 --- a/PyPoE/cli/exporter/poe2wiki/parsers/item.py
@@ -85,7 +133,7 @@ index b3e8edb..0d5b453 100644
              "AtlasSubTree",
              {
 diff --git a/PyPoE/cli/exporter/poe2wiki/parsers/skill.py b/PyPoE/cli/exporter/poe2wiki/parsers/skill.py
-index f4fd69d..8c3b4cd 100644
+index f4fd69d..5919ce5 100644
 --- a/PyPoE/cli/exporter/poe2wiki/parsers/skill.py
 +++ b/PyPoE/cli/exporter/poe2wiki/parsers/skill.py
 @@ -321,12 +321,15 @@ class SkillParserShared(parser.BaseParser):
@@ -107,7 +155,18 @@ index f4fd69d..8c3b4cd 100644
  
      def __init__(self, *args, **kwargs):
          super().__init__(*args, **kwargs)
-@@ -999,11 +1002,7 @@ class SkillParser(SkillParserShared):
+@@ -900,7 +903,9 @@ class SkillParserShared(parser.BaseParser):
+             prefix += "_"
+ 
+             # Level and attribute requirements
+-            if not gra_eff["IsSupport"]:
++            # Only skill gems have level and attribute requirements; monster
++            # and item skills have no SkillGems row.
++            if not gra_eff["IsSupport"] and skill_gem:
+                 if "ItemExperienceType" not in self.rr["ItemExperiencePerLevel.dat64"].index:
+                     self.rr["ItemExperiencePerLevel.dat64"].build_index("ItemExperienceType")
+ 
+@@ -999,11 +1004,7 @@ class SkillParser(SkillParserShared):
          return self.export(
              parsed_args,
              self._effects_from_gems(
@@ -120,7 +179,7 @@ index f4fd69d..8c3b4cd 100644
                  if parsed_args.name
                  else self.rr["GemEffects.dat64"]
              ),
-@@ -1018,15 +1017,48 @@ class SkillParser(SkillParserShared):
+@@ -1018,15 +1019,48 @@ class SkillParser(SkillParserShared):
                      gra_eff[effect["Id"]] = effect
          return gra_eff.values()
  
@@ -174,6 +233,19 @@ index f4fd69d..8c3b4cd 100644
  
      def export(self, parsed_args, skills):
          self._image_init(parsed_args=parsed_args)
+@@ -1070,7 +1104,11 @@ class SkillParser(SkillParserShared):
+ 
+             try:
+                 self._skill(
+-                    gra_eff=skill, infobox=data, parsed_args=parsed_args, max_level=max_level
++                    gra_eff=skill,
++                    infobox=data,
++                    parsed_args=parsed_args,
++                    max_level=max_level,
++                    skill_gem=skill_gem,
+                 )
+             except Exception:
+                 console(
 diff --git a/PyPoE/poe/file/specification/data/poe2.py b/PyPoE/poe/file/specification/data/poe2.py
 index 02c82e3..e507e65 100644
 --- a/PyPoE/poe/file/specification/data/poe2.py
