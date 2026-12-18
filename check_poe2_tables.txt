@@ -1,0 +1,180 @@
+"""
+Reads the PoE2 1.0 data tables that the wiki exporter uses, with whatever
+PyPoE spec is installed, and checks that the values look sane.
+
+A table fails if it can't be read at all (wrong row size) or if too many of
+its rows have values that make no sense (a sign that columns are shifted).
+
+Prints one PASS or FAIL line per table and exits 1 if any table fails.
+Run it with PyPoE's environment, after `pypoe_exporter config set version POE2`.
+"""
+
+import sys
+import traceback
+
+from PyPoE.cli.exporter import config
+from PyPoE.cli.exporter.core import setup_config
+from PyPoE.cli.exporter.util import get_content_path
+from PyPoE.poe.file.dat import RelationalReader
+from PyPoE.poe.file.file_system import FileSystem
+from PyPoE.poe.file.specification import load
+
+# Share of rows allowed to look wrong before a table counts as broken.
+BAD_ROW_LIMIT = 0.02
+
+
+def is_text(v, allow_empty=False):
+    if not isinstance(v, str):
+        return False
+    if not v:
+        return allow_empty
+    return len(v) < 500 and v.isprintable()
+
+
+def in_range(v, lo, hi):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def check_mods(row):
+    if not is_text(row["Id"]):
+        return "Id is not text"
+    if not in_range(row["Level"], 0, 100):
+        return f"Level {row['Level']!r}"
+    for i in range(1, 9):
+        key = row[f"StatsKey{i}"]
+        if key is None:
+            continue
+        if not is_text(key["Id"]):
+            return f"StatsKey{i} has no stat id"
+        lo, hi = row[f"Stat{i}Min"], row[f"Stat{i}Max"]
+        if not (in_range(lo, -10**9, 10**9) and in_range(hi, -10**9, 10**9)):
+            return f"Stat{i} values {lo!r}..{hi!r}"
+    return None
+
+
+def check_stats(row):
+    return None if is_text(row["Id"]) else "Id is not text"
+
+
+def check_granted_effects(row):
+    if not is_text(row["Id"]):
+        return "Id is not text"
+    if not in_range(row["CastTime"], 0, 600000):
+        return f"CastTime {row['CastTime']!r}"
+    return None
+
+
+def check_ge_per_level(row):
+    return None if in_range(row["Level"], 0, 100) else f"Level {row['Level']!r}"
+
+
+def check_statsets_per_level(row):
+    if not in_range(row["GemLevel"], 0, 100):
+        return f"GemLevel {row['GemLevel']!r}"
+    if not in_range(row["ActorLevel"], 0, 1000):
+        return f"ActorLevel {row['ActorLevel']!r}"
+    return None
+
+
+def check_passives(row):
+    if not is_text(row["Id"]):
+        return "Id is not text"
+    if not is_text(row["Name"], allow_empty=True):
+        return "Name is not text"
+    return None
+
+
+def check_world_areas(row):
+    if not is_text(row["Id"]):
+        return "Id is not text"
+    if not is_text(row["Name"], allow_empty=True):
+        return "Name is not text"
+    if not in_range(row["AreaLevel"], 0, 100):
+        return f"AreaLevel {row['AreaLevel']!r}"
+    return None
+
+
+def check_none(row):
+    return None
+
+
+TABLES = [
+    ("Stats.dat64", check_stats),
+    ("Mods.dat64", check_mods),
+    ("GrantedEffects.dat64", check_granted_effects),
+    ("GrantedEffectsPerLevel.dat64", check_ge_per_level),
+    ("GrantedEffectStatSets.dat64", check_none),
+    ("GrantedEffectStatSetsPerLevel.dat64", check_statsets_per_level),
+    ("ActiveSkills.dat64", check_none),
+    ("PassiveSkills.dat64", check_passives),
+    ("WorldAreas.dat64", check_world_areas),
+    ("Flasks.dat64", check_none),
+    ("Essences.dat64", check_none),
+]
+
+
+def main():
+    label = sys.argv[1] if len(sys.argv) > 1 else "check"
+    setup_config()
+    spec = load(version=config.get_option("version"))
+    rr = RelationalReader(
+        path_or_file_system=FileSystem(root_path=get_content_path(spec.sequel)),
+        files=[],
+        read_options={"use_dat_value": False, "auto_build_index": True, "x64": True},
+        specification=spec,
+        raise_error_on_missing_relation=False,
+        language="English",
+    )
+
+    failed = []
+    for name, check in TABLES:
+        try:
+            table = rr[name]
+            rows = list(table)
+        except Exception as e:
+            print(f"FAIL [{label}] {name}: could not read the table: {type(e).__name__}: {e}")
+            traceback.print_exc(limit=3)
+            failed.append(name)
+            continue
+
+        bad = []
+        for row in rows:
+            try:
+                problem = check(row)
+            except Exception as e:
+                problem = f"{type(e).__name__}: {e}"
+            if problem:
+                bad.append((row.rowid, problem))
+
+        share = len(bad) / len(rows) if rows else 0
+        if not rows:
+            print(f"FAIL [{label}] {name}: table has no rows")
+            failed.append(name)
+        elif share > BAD_ROW_LIMIT:
+            print(
+                f"FAIL [{label}] {name}: {len(bad)} of {len(rows)} rows look wrong, "
+                f"first ones: {bad[:3]}"
+            )
+            failed.append(name)
+        else:
+            note = f", {len(bad)} odd rows: {bad[:3]}" if bad else ""
+            print(f"PASS [{label}] {name}: {len(rows)} rows read{note}")
+
+    # A few sample values to eyeball.
+    try:
+        mods = rr["Mods.dat64"]
+        with7 = [m for m in mods if m["StatsKey7"] is not None]
+        print(f"INFO [{label}] Mods with a 7th stat: {len(with7)}")
+        for m in list(mods)[:3]:
+            print(f"INFO [{label}] Mod {m['Id']}: level {m['Level']}, "
+                  f"stat 1 {m['StatsKey1']['Id'] if m['StatsKey1'] else None} "
+                  f"{m['Stat1Min']}..{m['Stat1Max']}")
+    except Exception as e:
+        print(f"INFO [{label}] Mods samples not available: {type(e).__name__}: {e}")
+
+    print(f"RESULT [{label}] {len(TABLES) - len(failed)} of {len(TABLES)} tables passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
