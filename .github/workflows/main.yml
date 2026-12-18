@@ -13,9 +13,11 @@
 #    exports the fix touches: the gem page, skills, mods, passives, areas,
 #    flasks and charms, and essences.
 #
-# Needs two files at the top of this repository, next to main.yml's repo:
+# Needs two files at the top of this repository:
 #   poe2-1.0.patch          the fix
 #   check_poe2_tables.py    the table check
+# They can also end in .txt (poe2-1.0.txt, check_poe2_tables.txt), which is
+# how some downloads save them.
 # Put this file at .github/workflows/poe2-fix-test.yml, then open the
 # Actions tab, pick "PoE2 1.0 fix test" and click "Run workflow".
 
@@ -54,6 +56,31 @@ jobs:
         with:
           path: tester
 
+      # Finds the two files whatever their ending, and stops right away with a
+      # clear message if one is missing.
+      - name: Find the patch and the check script
+        run: |
+          pick() {
+            local f
+            for f in "$@"; do
+              if [ -f "$GITHUB_WORKSPACE/tester/$f" ]; then echo "$GITHUB_WORKSPACE/tester/$f"; return; fi
+            done
+          }
+          patch=$(pick poe2-1.0.patch poe2-1.0.txt poe2-1.0.patch.txt)
+          check=$(pick check_poe2_tables.py check_poe2_tables.txt check_poe2_tables.py.txt)
+          echo "Files at the top of this repository:"; ls -1 "$GITHUB_WORKSPACE/tester"
+          if [ -z "$patch" ]; then
+            echo "::error title=The fix file is missing::Upload poe2-1.0.patch (or poe2-1.0.txt) to the top of this repository."
+            exit 1
+          fi
+          if [ -z "$check" ]; then
+            echo "::error title=The check script is missing::Upload check_poe2_tables.py (or check_poe2_tables.txt) to the top of this repository."
+            exit 1
+          fi
+          echo "PASS: found $(basename "$patch") and $(basename "$check")"
+          echo "PATCH_FILE=$patch" >> "$GITHUB_ENV"
+          echo "CHECK_SCRIPT=$check" >> "$GITHUB_ENV"
+
       - name: Check out PyPoE
         uses: actions/checkout@v6
         with:
@@ -89,14 +116,14 @@ jobs:
         working-directory: pypoe
         run: |
           set -o pipefail
-          poetry run python "$GITHUB_WORKSPACE/tester/check_poe2_tables.py" before 2>&1 \
+          poetry run python "$CHECK_SCRIPT" before 2>&1 \
             | tee "$RESULTS/logs/tables-before-fix.log"
 
       - name: Apply the 1.0 fix
         working-directory: pypoe
         run: |
-          if git apply --check "$GITHUB_WORKSPACE/tester/poe2-1.0.patch"; then
-            git apply "$GITHUB_WORKSPACE/tester/poe2-1.0.patch"
+          if git apply --check "$PATCH_FILE"; then
+            git apply "$PATCH_FILE"
             echo "PASS: the fix applied cleanly"
             git diff --stat
           else
@@ -147,7 +174,7 @@ jobs:
         working-directory: pypoe
         run: |
           set -o pipefail
-          poetry run python "$GITHUB_WORKSPACE/tester/check_poe2_tables.py" after 2>&1 \
+          poetry run python "$CHECK_SCRIPT" after 2>&1 \
             | tee "$RESULTS/logs/tables-after-fix.log"
 
       # Each export writes into its own folder. A run counts as FAIL if the
