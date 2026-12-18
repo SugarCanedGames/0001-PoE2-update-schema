@@ -1,3 +1,5 @@
+Title: [PoE2] Update schema and exporter for PoE2 1.0
+
 Abstract
 
 The PoE2 dat spec was last generated for 0.5 (June 2026), so the poe2wiki exporter breaks on PoE2 1.0 data. This regenerates poe2.py from the current dat-schema and fixes the exporter code for the columns 1.0 removed or renamed.
@@ -36,6 +38,12 @@ SkillParser._GEM_EFFECT_COLUMNS listed PoE1's GrantedEffect2, GrantedEffectHardm
 
 skill by_gem also only matched the internal GemEffects.Id, so by_gem "Soul Extraction" found nothing even though the help text asks for the in-game name. It now matches the GemEffects Id or Name, or the gem item's name (SkillGems -> BaseItemType -> Name).
 
+SkillParser.export also never passed the skill gem to _skill, so every skill failed with 'NoneType' object is not subscriptable at the level requirement lookup (and the page was written without its level data). It now passes skill_gem, and skills with no gem (monster and item skills) skip level and attribute requirements.
+
+Monster mod text (parser.py)
+
+_get_stats indexed format_string(...) with [0], but it returns a TranslationStringFormatResult now, so mods rowid stopped with a TypeError at the first monster-domain mod. It uses .string, as the PoE1 wiki parser already does.
+
 Testing
 
 pyflakes is clean and black (-l 100) leaves the changed files unchanged.
@@ -43,8 +51,11 @@ All poe2wiki parser modules import and the new spec loads.
 I built one-row .datc64 files shaped like 1.0 and read them with DatReader. On GrantedEffectStatSetsPerLevel the old spec raises the row size error and the new spec reads it. On Mods, the old spec raises the StatsKey7 KeyError and the new spec reads all 8 stats.
 tests/PyPoE/poe/file/test_dat.py has the same 18 failures on unmodified dev as with this change. With this change, test_dat, shared and test_formula give 18 failed and 249 passed.
 Caveats
-I ran exports against the live 1.0 files in a GitHub Actions test workflow: the gem item page, all 32 flasks/charms and 28 essence items exported. That run also found the GrantedEffect2 skill exporter bug above, which is fixed here; a full ./export.bash --poe2 is still worth running before merging.
+I ran the exporters against the live 1.0 files in a GitHub Actions test workflow (files written with --write, nothing posted to the wiki). Before this change 2 of 11 core tables could be read; with it all 11 read and every export finished with exit code 0 and no Python errors: the gem item page and skill by_gem (Soul Extraction, levels 1-20 with requirements and stats), 32 flasks/charms, 28 essences, 964 skills, 18,698 mods (67 with a 7th stat), 9,493 passives and 526 areas. Remaining output is warnings only: new enum values (MOD_DOMAIN 30/38/39/40, WORDLISTS 57-62) and stats with no translation.
 Flask buff_id and passive reminder_text stop being exported. If the wiki still wants them, they need a new source in 1.0.
 I haven't checked that the poe2wiki templates accept passive stat6/stat7.
 Four carried-over aliases now point at columns that no longer exist (Flasks.BuffDefinitionsKey, Mods.Heist_StatsKey0/1, PassiveSkills.ReminderTextKeys). Nothing in poe2wiki reads them, so I left them alone.
 Spec validation (validate=True) fails on both the old and new spec over the AchievementItemRewards BaseItemTypesKey alias. That's older than this change, and the default load doesn't validate.
+FAO
+
+[Add the people to tag here, or delete this section.]
